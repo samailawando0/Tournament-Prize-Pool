@@ -8,6 +8,8 @@
 (define-constant err-invalid-participant (err u106))
 (define-constant err-already-distributed (err u107))
 (define-constant err-no-participants (err u108))
+(define-constant err-tournament-cancelled (err u109))
+(define-constant err-refund-failed (err u110))
 
 (define-data-var tournament-counter uint u0)
 
@@ -61,6 +63,7 @@
         (participant-key { tournament-id: tournament-id, participant: tx-sender })
     )
     (asserts! (is-eq (get status tournament) "registration") err-tournament-active)
+    (asserts! (not (is-eq (get status tournament) "cancelled")) err-tournament-cancelled)
     (asserts! (< current-participants (get max-participants tournament)) err-tournament-active)
     (asserts! (is-none (map-get? tournament-participants participant-key)) err-already-exists)
     
@@ -92,6 +95,7 @@
     )
     (asserts! (is-eq tx-sender contract-owner) err-owner-only)
     (asserts! (is-eq (get status tournament) "registration") err-tournament-active)
+    (asserts! (not (is-eq (get status tournament) "cancelled")) err-tournament-cancelled)
     (asserts! (> (get current-participants tournament) u0) err-no-participants)
     
     (map-set tournaments tournament-id (merge tournament {
@@ -149,6 +153,77 @@
     }))
     
     (ok true)
+    )
+)
+
+(define-public (cancel-tournament (tournament-id uint))
+    (let (
+        (tournament (unwrap! (map-get? tournaments tournament-id) err-not-found))
+        (current-participants (get current-participants tournament))
+        (entry-fee (get entry-fee tournament))
+    )
+    (asserts! (is-eq tx-sender contract-owner) err-owner-only)
+    (asserts! (or (is-eq (get status tournament) "registration") (is-eq (get status tournament) "active")) err-tournament-ended)
+    (asserts! (not (is-eq (get prizes-distributed tournament) true)) err-already-distributed)
+    
+    (map-set tournaments tournament-id (merge tournament {
+        status: "cancelled"
+    }))
+    
+    (ok true)
+    )
+)
+
+(define-public (refund-participant (tournament-id uint) (participant principal))
+    (let (
+        (tournament (unwrap! (map-get? tournaments tournament-id) err-not-found))
+        (participant-key { tournament-id: tournament-id, participant: participant })
+        (participant-info (unwrap! (map-get? tournament-participants participant-key) err-not-found))
+        (entry-fee (get entry-fee tournament))
+    )
+    (asserts! (is-eq (get status tournament) "cancelled") err-tournament-active)
+    (asserts! (is-eq (get entry-paid participant-info) true) err-invalid-participant)
+    
+    (try! (as-contract (stx-transfer? entry-fee tx-sender participant)))
+    
+    (map-delete tournament-participants participant-key)
+    
+    (ok true)
+    )
+)
+
+(define-public (batch-refund-participants (tournament-id uint) (participants (list 50 principal)))
+    (let (
+        (tournament (unwrap! (map-get? tournaments tournament-id) err-not-found))
+        (entry-fee (get entry-fee tournament))
+    )
+    (asserts! (is-eq tx-sender contract-owner) err-owner-only)
+    (asserts! (is-eq (get status tournament) "cancelled") err-tournament-active)
+    
+    (try! (fold refund-single-participant participants (ok tournament-id)))
+    
+    (ok true)
+    )
+)
+
+(define-private (refund-single-participant (participant principal) (result (response uint uint)))
+    (match result
+        tournament-id (let (
+            (participant-key { tournament-id: tournament-id, participant: participant })
+            (participant-info (map-get? tournament-participants participant-key))
+            (tournament (unwrap! (map-get? tournaments tournament-id) result))
+            (entry-fee (get entry-fee tournament))
+        )
+        (match participant-info
+            participant-data (begin
+                (try! (as-contract (stx-transfer? entry-fee tx-sender participant)))
+                (map-delete tournament-participants participant-key)
+                (ok tournament-id)
+            )
+            (ok tournament-id)
+        )
+        )
+        error-value (err error-value)
     )
 )
 
@@ -215,6 +290,22 @@
         second-prize: (/ (* prize-pool u25) u100),
         third-prize: (/ (* prize-pool u15) u100),
         total-pool: prize-pool
+    })
+    )
+)
+
+(define-read-only (get-tournament-status (tournament-id uint))
+    (let (
+        (tournament (unwrap! (map-get? tournaments tournament-id) err-not-found))
+    )
+    (ok {
+        status: (get status tournament),
+        can-be-cancelled: (and 
+            (or (is-eq (get status tournament) "registration") (is-eq (get status tournament) "active"))
+            (not (is-eq (get prizes-distributed tournament) true))
+        ),
+        participants-count: (get current-participants tournament),
+        prize-pool: (get prize-pool tournament)
     })
     )
 )
