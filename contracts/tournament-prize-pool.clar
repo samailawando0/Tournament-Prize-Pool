@@ -10,6 +10,8 @@
 (define-constant err-no-participants (err u108))
 (define-constant err-tournament-cancelled (err u109))
 (define-constant err-refund-failed (err u110))
+(define-constant err-sponsor-exists (err u111))
+(define-constant err-no-sponsorship (err u112))
 
 (define-data-var tournament-counter uint u0)
 
@@ -19,6 +21,7 @@
     max-participants: uint,
     current-participants: uint,
     prize-pool: uint,
+    sponsor-pool: uint,
     status: (string-ascii 20),
     winner: (optional principal),
     second-place: (optional principal),
@@ -33,6 +36,13 @@
 
 (define-map participant-tournaments principal (list 100 uint))
 
+(define-map tournament-sponsors { tournament-id: uint, sponsor: principal } {
+    amount: uint,
+    withdrawn: bool
+})
+
+(define-map sponsor-tournaments principal (list 50 uint))
+
 (define-public (create-tournament (name (string-ascii 50)) (entry-fee uint) (max-participants uint))
     (let (
         (tournament-id (+ (var-get tournament-counter) u1))
@@ -44,6 +54,7 @@
         max-participants: max-participants,
         current-participants: u0,
         prize-pool: u0,
+        sponsor-pool: u0,
         status: "registration",
         winner: none,
         second-place: none,
@@ -227,10 +238,67 @@
     )
 )
 
+(define-public (sponsor-tournament (tournament-id uint) (amount uint))
+    (let (
+        (tournament (unwrap! (map-get? tournaments tournament-id) err-not-found))
+        (sponsor-key { tournament-id: tournament-id, sponsor: tx-sender })
+    )
+    (asserts! (or (is-eq (get status tournament) "registration") (is-eq (get status tournament) "active")) err-tournament-ended)
+    (asserts! (not (is-eq (get status tournament) "cancelled")) err-tournament-cancelled)
+    (asserts! (> amount u0) err-insufficient-funds)
+    (asserts! (is-none (map-get? tournament-sponsors sponsor-key)) err-sponsor-exists)
+    
+    (try! (stx-transfer? amount tx-sender (as-contract tx-sender)))
+    
+    (map-set tournament-sponsors sponsor-key {
+        amount: amount,
+        withdrawn: false
+    })
+    
+    (map-set tournaments tournament-id (merge tournament {
+        sponsor-pool: (+ (get sponsor-pool tournament) amount)
+    }))
+    
+    (let (
+        (current-sponsorships (default-to (list) (map-get? sponsor-tournaments tx-sender)))
+    )
+    (map-set sponsor-tournaments tx-sender (unwrap! (as-max-len? (append current-sponsorships tournament-id) u50) err-insufficient-funds))
+    )
+    
+    (ok true)
+    )
+)
+
+(define-public (withdraw-sponsorship (tournament-id uint))
+    (let (
+        (tournament (unwrap! (map-get? tournaments tournament-id) err-not-found))
+        (sponsor-key { tournament-id: tournament-id, sponsor: tx-sender })
+        (sponsorship (unwrap! (map-get? tournament-sponsors sponsor-key) err-no-sponsorship))
+        (amount (get amount sponsorship))
+    )
+    (asserts! (is-eq (get status tournament) "cancelled") err-tournament-active)
+    (asserts! (not (get withdrawn sponsorship)) err-already-distributed)
+    
+    (try! (as-contract (stx-transfer? amount tx-sender tx-sender)))
+    
+    (map-set tournament-sponsors sponsor-key (merge sponsorship {
+        withdrawn: true
+    }))
+    
+    (map-set tournaments tournament-id (merge tournament {
+        sponsor-pool: (- (get sponsor-pool tournament) amount)
+    }))
+    
+    (ok true)
+    )
+)
+
 (define-public (distribute-prizes (tournament-id uint))
     (let (
         (tournament (unwrap! (map-get? tournaments tournament-id) err-not-found))
         (prize-pool (get prize-pool tournament))
+        (sponsor-pool (get sponsor-pool tournament))
+        (total-pool (+ prize-pool sponsor-pool))
         (winner (unwrap! (get winner tournament) err-not-found))
     )
     (asserts! (is-eq tx-sender contract-owner) err-owner-only)
@@ -238,9 +306,9 @@
     (asserts! (is-eq (get prizes-distributed tournament) false) err-already-distributed)
     
     (let (
-        (winner-prize (/ (* prize-pool u60) u100))
-        (second-prize (/ (* prize-pool u25) u100))
-        (third-prize (/ (* prize-pool u15) u100))
+        (winner-prize (/ (* total-pool u60) u100))
+        (second-prize (/ (* total-pool u25) u100))
+        (third-prize (/ (* total-pool u15) u100))
     )
     
     (try! (as-contract (stx-transfer? winner-prize tx-sender winner)))
@@ -284,12 +352,16 @@
     (let (
         (tournament (unwrap! (map-get? tournaments tournament-id) err-not-found))
         (prize-pool (get prize-pool tournament))
+        (sponsor-pool (get sponsor-pool tournament))
+        (total-pool (+ prize-pool sponsor-pool))
     )
     (ok {
-        winner-prize: (/ (* prize-pool u60) u100),
-        second-prize: (/ (* prize-pool u25) u100),
-        third-prize: (/ (* prize-pool u15) u100),
-        total-pool: prize-pool
+        winner-prize: (/ (* total-pool u60) u100),
+        second-prize: (/ (* total-pool u25) u100),
+        third-prize: (/ (* total-pool u15) u100),
+        entry-pool: prize-pool,
+        sponsor-pool: sponsor-pool,
+        total-pool: total-pool
     })
     )
 )
@@ -308,4 +380,12 @@
         prize-pool: (get prize-pool tournament)
     })
     )
+)
+
+(define-read-only (get-sponsor-info (tournament-id uint) (sponsor principal))
+    (map-get? tournament-sponsors { tournament-id: tournament-id, sponsor: sponsor })
+)
+
+(define-read-only (get-sponsor-tournaments (sponsor principal))
+    (map-get? sponsor-tournaments sponsor)
 )
