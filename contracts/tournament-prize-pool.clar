@@ -12,8 +12,12 @@
 (define-constant err-refund-failed (err u110))
 (define-constant err-sponsor-exists (err u111))
 (define-constant err-no-sponsorship (err u112))
+(define-constant err-invalid-fee-rate (err u113))
+(define-constant err-insufficient-revenue (err u114))
 
 (define-data-var tournament-counter uint u0)
+(define-data-var platform-fee-rate uint u500)
+(define-data-var total-platform-revenue uint u0)
 
 (define-map tournaments uint {
     name: (string-ascii 50),
@@ -22,6 +26,7 @@
     current-participants: uint,
     prize-pool: uint,
     sponsor-pool: uint,
+    platform-fee: uint,
     status: (string-ascii 20),
     winner: (optional principal),
     second-place: (optional principal),
@@ -55,6 +60,7 @@
         current-participants: u0,
         prize-pool: u0,
         sponsor-pool: u0,
+        platform-fee: u0,
         status: "registration",
         winner: none,
         second-place: none,
@@ -80,6 +86,11 @@
     
     (try! (stx-transfer? entry-fee tx-sender (as-contract tx-sender)))
     
+    (let (
+        (platform-fee-amount (/ (* entry-fee (var-get platform-fee-rate)) u10000))
+        (prize-amount (- entry-fee platform-fee-amount))
+    )
+    
     (map-set tournament-participants participant-key {
         entry-paid: true,
         placement: u0
@@ -87,8 +98,12 @@
     
     (map-set tournaments tournament-id (merge tournament {
         current-participants: (+ current-participants u1),
-        prize-pool: (+ (get prize-pool tournament) entry-fee)
+        prize-pool: (+ (get prize-pool tournament) prize-amount),
+        platform-fee: (+ (get platform-fee tournament) platform-fee-amount)
     }))
+    
+    (var-set total-platform-revenue (+ (var-get total-platform-revenue) platform-fee-amount))
+    )
     
     (let (
         (current-tournaments (default-to (list) (map-get? participant-tournaments tx-sender)))
@@ -293,6 +308,30 @@
     )
 )
 
+(define-public (update-platform-fee-rate (new-rate uint))
+    (begin
+    (asserts! (is-eq tx-sender contract-owner) err-owner-only)
+    (asserts! (<= new-rate u2000) err-invalid-fee-rate)
+    (var-set platform-fee-rate new-rate)
+    (ok true)
+    )
+)
+
+(define-public (withdraw-platform-revenue (amount uint))
+    (let (
+        (current-revenue (var-get total-platform-revenue))
+    )
+    (asserts! (is-eq tx-sender contract-owner) err-owner-only)
+    (asserts! (<= amount current-revenue) err-insufficient-revenue)
+    
+    (try! (as-contract (stx-transfer? amount tx-sender contract-owner)))
+    
+    (var-set total-platform-revenue (- current-revenue amount))
+    
+    (ok true)
+    )
+)
+
 (define-public (distribute-prizes (tournament-id uint))
     (let (
         (tournament (unwrap! (map-get? tournaments tournament-id) err-not-found))
@@ -353,6 +392,7 @@
         (tournament (unwrap! (map-get? tournaments tournament-id) err-not-found))
         (prize-pool (get prize-pool tournament))
         (sponsor-pool (get sponsor-pool tournament))
+        (platform-fee (get platform-fee tournament))
         (total-pool (+ prize-pool sponsor-pool))
     )
     (ok {
@@ -361,6 +401,7 @@
         third-prize: (/ (* total-pool u15) u100),
         entry-pool: prize-pool,
         sponsor-pool: sponsor-pool,
+        platform-fee: platform-fee,
         total-pool: total-pool
     })
     )
@@ -388,4 +429,26 @@
 
 (define-read-only (get-sponsor-tournaments (sponsor principal))
     (map-get? sponsor-tournaments sponsor)
+)
+
+(define-read-only (get-platform-fee-rate)
+    (var-get platform-fee-rate)
+)
+
+(define-read-only (get-total-platform-revenue)
+    (var-get total-platform-revenue)
+)
+
+(define-read-only (calculate-entry-breakdown (entry-fee uint))
+    (let (
+        (platform-fee-amount (/ (* entry-fee (var-get platform-fee-rate)) u10000))
+        (prize-amount (- entry-fee platform-fee-amount))
+    )
+    (ok {
+        entry-fee: entry-fee,
+        platform-fee: platform-fee-amount,
+        prize-contribution: prize-amount,
+        fee-rate-bps: (var-get platform-fee-rate)
+    })
+    )
 )
