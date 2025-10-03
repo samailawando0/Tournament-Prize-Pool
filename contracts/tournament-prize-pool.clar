@@ -14,6 +14,7 @@
 (define-constant err-no-sponsorship (err u112))
 (define-constant err-invalid-fee-rate (err u113))
 (define-constant err-insufficient-revenue (err u114))
+(define-constant err-invalid-distribution (err u115))
 
 (define-data-var tournament-counter uint u0)
 (define-data-var platform-fee-rate uint u500)
@@ -27,6 +28,9 @@
     prize-pool: uint,
     sponsor-pool: uint,
     platform-fee: uint,
+    first-place-bps: uint,
+    second-place-bps: uint,
+    third-place-bps: uint,
     status: (string-ascii 20),
     winner: (optional principal),
     second-place: (optional principal),
@@ -61,6 +65,41 @@
         prize-pool: u0,
         sponsor-pool: u0,
         platform-fee: u0,
+        first-place-bps: u6000,
+        second-place-bps: u2500,
+        third-place-bps: u1500,
+        status: "registration",
+        winner: none,
+        second-place: none,
+        third-place: none,
+        prizes-distributed: false
+    })
+    (var-set tournament-counter tournament-id)
+    (ok tournament-id)
+    )
+)
+
+(define-public (create-tournament-custom (name (string-ascii 50)) (entry-fee uint) (max-participants uint) (first-bps uint) (second-bps uint) (third-bps uint))
+    (let (
+        (tournament-id (+ (var-get tournament-counter) u1))
+        (total-bps (+ (+ first-bps second-bps) third-bps))
+    )
+    (asserts! (is-eq tx-sender contract-owner) err-owner-only)
+    (asserts! (is-eq total-bps u10000) err-invalid-distribution)
+    (asserts! (>= first-bps second-bps) err-invalid-distribution)
+    (asserts! (>= second-bps third-bps) err-invalid-distribution)
+    
+    (map-set tournaments tournament-id {
+        name: name,
+        entry-fee: entry-fee,
+        max-participants: max-participants,
+        current-participants: u0,
+        prize-pool: u0,
+        sponsor-pool: u0,
+        platform-fee: u0,
+        first-place-bps: first-bps,
+        second-place-bps: second-bps,
+        third-place-bps: third-bps,
         status: "registration",
         winner: none,
         second-place: none,
@@ -308,6 +347,27 @@
     )
 )
 
+(define-public (update-prize-distribution (tournament-id uint) (first-bps uint) (second-bps uint) (third-bps uint))
+    (let (
+        (tournament (unwrap! (map-get? tournaments tournament-id) err-not-found))
+        (total-bps (+ (+ first-bps second-bps) third-bps))
+    )
+    (asserts! (is-eq tx-sender contract-owner) err-owner-only)
+    (asserts! (is-eq (get status tournament) "registration") err-tournament-active)
+    (asserts! (is-eq total-bps u10000) err-invalid-distribution)
+    (asserts! (>= first-bps second-bps) err-invalid-distribution)
+    (asserts! (>= second-bps third-bps) err-invalid-distribution)
+    
+    (map-set tournaments tournament-id (merge tournament {
+        first-place-bps: first-bps,
+        second-place-bps: second-bps,
+        third-place-bps: third-bps
+    }))
+    
+    (ok true)
+    )
+)
+
 (define-public (update-platform-fee-rate (new-rate uint))
     (begin
     (asserts! (is-eq tx-sender contract-owner) err-owner-only)
@@ -345,9 +405,9 @@
     (asserts! (is-eq (get prizes-distributed tournament) false) err-already-distributed)
     
     (let (
-        (winner-prize (/ (* total-pool u60) u100))
-        (second-prize (/ (* total-pool u25) u100))
-        (third-prize (/ (* total-pool u15) u100))
+        (winner-prize (/ (* total-pool (get first-place-bps tournament)) u10000))
+        (second-prize (/ (* total-pool (get second-place-bps tournament)) u10000))
+        (third-prize (/ (* total-pool (get third-place-bps tournament)) u10000))
     )
     
     (try! (as-contract (stx-transfer? winner-prize tx-sender winner)))
@@ -396,9 +456,12 @@
         (total-pool (+ prize-pool sponsor-pool))
     )
     (ok {
-        winner-prize: (/ (* total-pool u60) u100),
-        second-prize: (/ (* total-pool u25) u100),
-        third-prize: (/ (* total-pool u15) u100),
+        winner-prize: (/ (* total-pool (get first-place-bps tournament)) u10000),
+        second-prize: (/ (* total-pool (get second-place-bps tournament)) u10000),
+        third-prize: (/ (* total-pool (get third-place-bps tournament)) u10000),
+        first-place-pct: (get first-place-bps tournament),
+        second-place-pct: (get second-place-bps tournament),
+        third-place-pct: (get third-place-bps tournament),
         entry-pool: prize-pool,
         sponsor-pool: sponsor-pool,
         platform-fee: platform-fee,
@@ -449,6 +512,21 @@
         platform-fee: platform-fee-amount,
         prize-contribution: prize-amount,
         fee-rate-bps: (var-get platform-fee-rate)
+    })
+    )
+)
+
+(define-read-only (get-prize-distribution (tournament-id uint))
+    (let (
+        (tournament (unwrap! (map-get? tournaments tournament-id) err-not-found))
+    )
+    (ok {
+        first-place-bps: (get first-place-bps tournament),
+        second-place-bps: (get second-place-bps tournament),
+        third-place-bps: (get third-place-bps tournament),
+        first-place-pct: (/ (get first-place-bps tournament) u100),
+        second-place-pct: (/ (get second-place-bps tournament) u100),
+        third-place-pct: (/ (get third-place-bps tournament) u100)
     })
     )
 )
