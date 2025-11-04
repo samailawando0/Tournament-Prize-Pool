@@ -52,6 +52,14 @@
 
 (define-map sponsor-tournaments principal (list 50 uint))
 
+(define-map tournament-manager uint principal)
+
+(define-read-only (is-admin (tournament-id uint) (caller principal))
+    (match (map-get? tournament-manager tournament-id)
+        manager (or (is-eq caller contract-owner) (is-eq caller manager))
+        (is-eq caller contract-owner)
+    )
+)
 (define-public (create-tournament (name (string-ascii 50)) (entry-fee uint) (max-participants uint))
     (let (
         (tournament-id (+ (var-get tournament-counter) u1))
@@ -154,11 +162,12 @@
     )
 )
 
+
 (define-public (start-tournament (tournament-id uint))
     (let (
         (tournament (unwrap! (map-get? tournaments tournament-id) err-not-found))
     )
-    (asserts! (is-eq tx-sender contract-owner) err-owner-only)
+    (asserts! (is-admin tournament-id tx-sender) err-owner-only)
     (asserts! (is-eq (get status tournament) "registration") err-tournament-active)
     (asserts! (not (is-eq (get status tournament) "cancelled")) err-tournament-cancelled)
     (asserts! (> (get current-participants tournament) u0) err-no-participants)
@@ -176,7 +185,7 @@
         (tournament (unwrap! (map-get? tournaments tournament-id) err-not-found))
         (winner-key { tournament-id: tournament-id, participant: winner })
     )
-    (asserts! (is-eq tx-sender contract-owner) err-owner-only)
+    (asserts! (is-admin tournament-id tx-sender) err-owner-only)
     (asserts! (is-eq (get status tournament) "active") err-tournament-ended)
     (asserts! (is-some (map-get? tournament-participants winner-key)) err-invalid-participant)
     
@@ -227,7 +236,7 @@
         (current-participants (get current-participants tournament))
         (entry-fee (get entry-fee tournament))
     )
-    (asserts! (is-eq tx-sender contract-owner) err-owner-only)
+    (asserts! (is-admin tournament-id tx-sender) err-owner-only)
     (asserts! (or (is-eq (get status tournament) "registration") (is-eq (get status tournament) "active")) err-tournament-ended)
     (asserts! (not (is-eq (get prizes-distributed tournament) true)) err-already-distributed)
     
@@ -262,7 +271,7 @@
         (tournament (unwrap! (map-get? tournaments tournament-id) err-not-found))
         (entry-fee (get entry-fee tournament))
     )
-    (asserts! (is-eq tx-sender contract-owner) err-owner-only)
+    (asserts! (is-admin tournament-id tx-sender) err-owner-only)
     (asserts! (is-eq (get status tournament) "cancelled") err-tournament-active)
     
     (try! (fold refund-single-participant participants (ok tournament-id)))
@@ -399,37 +408,61 @@
         (sponsor-pool (get sponsor-pool tournament))
         (total-pool (+ prize-pool sponsor-pool))
         (winner (unwrap! (get winner tournament) err-not-found))
-    )
-    (asserts! (is-eq tx-sender contract-owner) err-owner-only)
-    (asserts! (is-eq (get status tournament) "ended") err-tournament-active)
-    (asserts! (is-eq (get prizes-distributed tournament) false) err-already-distributed)
-    
-    (let (
         (winner-prize (/ (* total-pool (get first-place-bps tournament)) u10000))
         (second-prize (/ (* total-pool (get second-place-bps tournament)) u10000))
         (third-prize (/ (* total-pool (get third-place-bps tournament)) u10000))
     )
-    
+    (asserts! (is-admin tournament-id tx-sender) err-owner-only)
+    (asserts! (is-eq (get status tournament) "ended") err-tournament-active)
+    (asserts! (is-eq (get prizes-distributed tournament) false) err-already-distributed)
+
     (try! (as-contract (stx-transfer? winner-prize tx-sender winner)))
-    
+
     (match (get second-place tournament)
         second-participant (try! (as-contract (stx-transfer? second-prize tx-sender second-participant)))
         true
     )
-    
+
     (match (get third-place tournament)
         third-participant (try! (as-contract (stx-transfer? third-prize tx-sender third-participant)))
         true
     )
-    
+
     (map-set tournaments tournament-id (merge tournament {
         prizes-distributed: true
     }))
-    
+
     (ok true)
     )
+)
+
+
+(define-read-only (get-tournament-manager (tournament-id uint))
+    (map-get? tournament-manager tournament-id)
+)
+
+(define-public (set-tournament-manager (tournament-id uint) (manager principal))
+    (let (
+        (tournament (unwrap! (map-get? tournaments tournament-id) err-not-found))
+    )
+    (asserts! (is-eq tx-sender contract-owner) err-owner-only)
+    (asserts! (is-eq (get status tournament) "registration") err-tournament-active)
+    (map-set tournament-manager tournament-id manager)
+    (ok true)
     )
 )
+
+(define-public (remove-tournament-manager (tournament-id uint))
+    (let (
+        (tournament (unwrap! (map-get? tournaments tournament-id) err-not-found))
+    )
+    (asserts! (is-eq tx-sender contract-owner) err-owner-only)
+    (asserts! (is-eq (get status tournament) "registration") err-tournament-active)
+    (map-delete tournament-manager tournament-id)
+    (ok true)
+    )
+)
+
 
 (define-read-only (get-tournament (tournament-id uint))
     (map-get? tournaments tournament-id)
